@@ -13,6 +13,14 @@ import (
 // a line like "...🔥 Here are yesterday's results:" followed by one line per score.
 const resultsMarker = "Here are yesterday's results"
 
+// wordleAppID is the Wordle app's account. Only its posts are data: anything a
+// person types is chat, however much it looks like a summary or a "playing" notice
+// — it once fed every "dont stop playing" into a guild member search, and a typed
+// "Here are yesterday's results" would have scored.
+const wordleAppID = "1211781489931452447"
+
+func fromApp(m *discordgo.Message) bool { return m.Author != nil && m.Author.ID == wordleAppID }
+
 // crown marks the line containing the day's best score(s).
 const crown = "\U0001F451" // 👑
 
@@ -157,7 +165,16 @@ func resolvePlainNames(rest string, name2id map[string]string) map[string]bool {
 
 // isPlaying reports whether a message is one of the app's "X was playing" notices.
 func isPlaying(content string) bool {
-	return strings.Contains(content, "playing") && !strings.Contains(content, resultsMarker)
+	if strings.Contains(content, resultsMarker) {
+		return false
+	}
+	c := strings.TrimSpace(content)
+	for _, v := range playingVerbs {
+		if strings.HasSuffix(c, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // parsePlaying extracts the display names from a "playing" notice. The boolean is
@@ -296,7 +313,7 @@ func fetchAll(s *discordgo.Session, channelID string) ([]*discordgo.Message, err
 // buildNameMap maps lower-cased display names (nick / global name / username) to
 // user IDs, so the names in "playing" notices can be matched to results mentions.
 // It resolves known finishers plus any extra names seen only in playing notices.
-func buildNameMap(s *discordgo.Session, finisherIDs, playingNames map[string]bool) map[string]string {
+func buildNameMap(s *discordgo.Session, finisherIDs, playingNames map[string]bool, known map[string]string) map[string]string {
 	name2id := map[string]string{}
 	add := func(m *discordgo.Member) {
 		if m == nil || m.User == nil {
@@ -315,6 +332,11 @@ func buildNameMap(s *discordgo.Session, finisherIDs, playingNames map[string]boo
 	}
 	for name := range playingNames {
 		if _, ok := name2id[strings.ToLower(name)]; ok {
+			continue
+		}
+		// a name the bot's own past posts already tie to a player needs no search:
+		// each is a slow, tightly rate-limited call, and the daily run has 60 s
+		if _, ok := known[strings.ToLower(name)]; ok {
 			continue
 		}
 		if members, err := s.GuildMembersSearch(guildID, name, 5); err == nil {
@@ -391,6 +413,9 @@ func (l *Leaderboard) Refresh(s *discordgo.Session, channelID string) error {
 	finisherIDs := map[string]bool{}
 	extraNames := map[string]bool{}
 	for _, m := range msgs {
+		if !fromApp(m) {
+			continue
+		}
 		if strings.Contains(m.Content, resultsMarker) {
 			for uid := range parseResults(m.Content, nil) {
 				finisherIDs[uid] = true
@@ -412,15 +437,15 @@ func (l *Leaderboard) Refresh(s *discordgo.Session, channelID string) error {
 			}
 		}
 	}
-	name2id := buildNameMap(s, finisherIDs, extraNames)
-
-	// Fill in names dropped by a nickname change with what the player was
-	// called in the bot's own past posts. Current guild state wins on conflict.
+	// Names dropped by a nickname change, from what the player was called in the
+	// bot's own past posts. Current guild state wins on conflict.
 	botID := ""
 	if me, err := s.User("@me"); err == nil {
 		botID = me.ID
 	}
-	for name, uid := range historicalAliases(botID, msgs) {
+	aliases := historicalAliases(botID, msgs)
+	name2id := buildNameMap(s, finisherIDs, extraNames, aliases)
+	for name, uid := range aliases {
 		if _, exists := name2id[name]; !exists {
 			name2id[name] = uid
 		}
@@ -443,6 +468,9 @@ func (l *Leaderboard) Refresh(s *discordgo.Session, channelID string) error {
 	}
 
 	for _, m := range msgs {
+		if !fromApp(m) {
+			continue
+		}
 		// A results summary marks a puzzle boundary: credit finishers, then the
 		// players who started this window but aren't among the finishers are FFs.
 		if strings.Contains(m.Content, resultsMarker) {

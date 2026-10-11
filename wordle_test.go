@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 // Real samples captured from #wordle (XAN NATION).
@@ -185,6 +187,18 @@ func TestIsPlaying(t *testing.T) {
 	}
 	if isPlaying(sample93) {
 		t.Error("results summary must not be treated as a playing notice")
+	}
+	if isPlaying("he was playing on extra hard mode") {
+		t.Error("chat that merely mentions playing is not a notice")
+	}
+}
+
+// Only the Wordle app's posts are data: a person can type a results summary.
+func TestOnlyTheAppIsData(t *testing.T) {
+	typed := &discordgo.Message{Author: &discordgo.User{ID: hunterID}, Content: sample93}
+	app := &discordgo.Message{Author: &discordgo.User{ID: wordleAppID, Bot: true}, Content: sample93}
+	if fromApp(typed) || !fromApp(app) || fromApp(&discordgo.Message{Content: sample93}) {
+		t.Error("only the Wordle app's own messages count")
 	}
 }
 

@@ -61,7 +61,7 @@ lambda_function = aws.lambda_.Function(
     architectures=["arm64"],
     code=pulumi.FileArchive(LAMBDA_ZIP),
     memory_size=256,
-    timeout=60,
+    timeout=180,
     # It's a once-a-day cron; cap concurrency so a misfire can't run away on cost.
     reserved_concurrent_executions=2,
     environment=aws.lambda_.FunctionEnvironmentArgs(
