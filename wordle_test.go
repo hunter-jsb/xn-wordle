@@ -181,6 +181,34 @@ func TestParsePlaying(t *testing.T) {
 	}
 }
 
+// A display name containing " and " or a comma is one player when it is a
+// known name, and a known name wins over its pieces.
+func TestPlayingIDs(t *testing.T) {
+	name2id := map[string]string{
+		"david and bob": "1", "david": "2", "bob": "3",
+		"smith, jr": "4", "temple": "5", "david wolfze": "6",
+	}
+	cases := []struct {
+		content string
+		want    []string
+	}{
+		{"david and bob was playing", []string{"1"}},
+		{"David and Bob was playing", []string{"1"}},
+		{"temple and david and bob were playing", []string{"5", "1"}},
+		{"smith, jr and temple were playing", []string{"4", "5"}},
+		{"david wolfze and bob were playing", []string{"6", "3"}},
+		{"bob and david were playing", []string{"3", "2"}},
+		{"stranger and temple were playing", []string{"5"}},
+		{"temple and 2 others were playing", []string{"5"}},
+	}
+	for _, c := range cases {
+		got := playingIDs(c.content, name2id)
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%q: got %v want %v", c.content, got, c.want)
+		}
+	}
+}
+
 func TestIsPlaying(t *testing.T) {
 	if !isPlaying("temple was playing") {
 		t.Error("expected playing notice to be detected")

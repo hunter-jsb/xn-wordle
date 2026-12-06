@@ -177,10 +177,13 @@ func isPlaying(content string) bool {
 	return false
 }
 
-// parsePlaying extracts the display names from a "playing" notice. The boolean is
-// true when the message anonymized some players as "N others" — those starts are
-// unattributable and intentionally dropped.
-func parsePlaying(content string) ([]string, bool) {
+// playingSepRe is what the app puts between names in a "playing" notice.
+var playingSepRe = regexp.MustCompile(`,| and `)
+
+// playingParts splits a "playing" notice's name list at each separator,
+// returning the text between them as written and the separators themselves
+// (len(seps) == len(parts)-1), so a run of parts can be rejoined exactly.
+func playingParts(content string) (parts, seps []string) {
 	c := strings.TrimSpace(content)
 	for _, v := range playingVerbs {
 		if strings.HasSuffix(c, v) {
@@ -188,10 +191,24 @@ func parsePlaying(content string) ([]string, bool) {
 			break
 		}
 	}
-	c = strings.ReplaceAll(c, " and ", ",")
+	last := 0
+	for _, loc := range playingSepRe.FindAllStringIndex(c, -1) {
+		parts = append(parts, c[last:loc[0]])
+		seps = append(seps, c[loc[0]:loc[1]])
+		last = loc[1]
+	}
+	return append(parts, c[last:]), seps
+}
+
+// parsePlaying extracts the display names from a "playing" notice. The boolean is
+// true when the message anonymized some players as "N others" — those starts are
+// unattributable and intentionally dropped. A name containing " and " or a comma
+// comes back in pieces here; playingIDs puts it together against known names.
+func parsePlaying(content string) ([]string, bool) {
+	parts, _ := playingParts(content)
 	var names []string
 	hadOthers := false
-	for _, part := range strings.Split(c, ",") {
+	for _, part := range parts {
 		n := strings.TrimSpace(part)
 		if n == "" {
 			continue
@@ -203,6 +220,33 @@ func parsePlaying(content string) ([]string, bool) {
 		names = append(names, n)
 	}
 	return names, hadOthers
+}
+
+// playingIDs resolves a "playing" notice to the user IDs it names. The text
+// alone is ambiguous when a display name contains " and " or a comma ("david
+// and bob was playing" is one player or two), so, as resolvePlainNames does for
+// result lines, the longest run of adjacent parts that is a known name —
+// rejoined as written — wins over its pieces, left to right. A part that is no
+// known name, alone or in a run, is skipped.
+func playingIDs(content string, name2id map[string]string) []string {
+	parts, seps := playingParts(content)
+	var ids []string
+	for i := 0; i < len(parts); {
+		n := 1
+		for j := len(parts); j > i; j-- {
+			name := parts[i]
+			for k := i + 1; k < j; k++ {
+				name += seps[k-1] + parts[k]
+			}
+			if uid, ok := name2id[strings.ToLower(strings.TrimSpace(name))]; ok {
+				ids = append(ids, uid)
+				n = j - i
+				break
+			}
+		}
+		i += n
+	}
+	return ids
 }
 
 // points converts a guess count to leaderboard points: 1/6=6 … 6/6=1, X/6=0.
@@ -493,11 +537,8 @@ func (l *Leaderboard) Refresh(s *discordgo.Session, channelID string) error {
 			continue
 		}
 		if isPlaying(m.Content) {
-			names, _ := parsePlaying(m.Content)
-			for _, n := range names {
-				if uid, ok := name2id[strings.ToLower(n)]; ok {
-					started[uid] = true
-				}
+			for _, uid := range playingIDs(m.Content, name2id) {
+				started[uid] = true
 			}
 		}
 	}
